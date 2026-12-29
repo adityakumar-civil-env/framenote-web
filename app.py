@@ -190,10 +190,10 @@ def execute_sql(sql, params=()):
 
 
 def init_db():
-    fk = "REFERENCES users(id) ON DELETE CASCADE" if USE_PG else ""
-    nb_fk = "REFERENCES notebooks(id) ON DELETE CASCADE" if USE_PG else ""
+    fk = "REFERENCES fn_users(id) ON DELETE CASCADE" if USE_PG else ""
+    nb_fk = "REFERENCES fn_notebooks(id) ON DELETE CASCADE" if USE_PG else ""
     stmts = [
-        """CREATE TABLE IF NOT EXISTS users (
+        """CREATE TABLE IF NOT EXISTS fn_users (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
             email TEXT UNIQUE NOT NULL,
@@ -201,12 +201,12 @@ def init_db():
             plan TEXT NOT NULL DEFAULT 'free',
             created_at TEXT NOT NULL
         )""",
-        f"""CREATE TABLE IF NOT EXISTS sessions (
+        f"""CREATE TABLE IF NOT EXISTS fn_sessions (
             token TEXT PRIMARY KEY,
             user_id TEXT NOT NULL {fk},
             created_at TEXT NOT NULL
         )""",
-        f"""CREATE TABLE IF NOT EXISTS notebooks (
+        f"""CREATE TABLE IF NOT EXISTS fn_notebooks (
             id TEXT PRIMARY KEY,
             user_id TEXT NOT NULL {fk},
             share_id TEXT UNIQUE NOT NULL,
@@ -217,7 +217,7 @@ def init_db():
             primary_tag TEXT DEFAULT 'Important',
             updated_at TEXT NOT NULL
         )""",
-        f"""CREATE TABLE IF NOT EXISTS frames (
+        f"""CREATE TABLE IF NOT EXISTS fn_frames (
             id TEXT PRIMARY KEY,
             notebook_id TEXT NOT NULL {nb_fk},
             timestamp_sec REAL NOT NULL,
@@ -227,7 +227,7 @@ def init_db():
             source TEXT DEFAULT 'manual',
             created_at TEXT NOT NULL
         )""",
-        """CREATE TABLE IF NOT EXISTS feedback (
+        """CREATE TABLE IF NOT EXISTS fn_feedback (
             id TEXT PRIMARY KEY,
             kind TEXT NOT NULL,
             message TEXT NOT NULL,
@@ -261,7 +261,7 @@ def get_auth_user():
     if not token:
         return None
     return query_one(
-        "SELECT u.id, u.name, u.email, u.plan, u.created_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?",
+        "SELECT u.id, u.name, u.email, u.plan, u.created_at FROM fn_sessions s JOIN fn_users u ON u.id = s.user_id WHERE s.token = ?",
         (token,)
     )
 
@@ -292,7 +292,7 @@ def seed_starter_notebooks(user_id):
         nb_id = "nb_" + secrets.token_hex(6)
         share_id = secrets.token_urlsafe(7)
         execute_sql(
-            """INSERT INTO notebooks (id, user_id, share_id, video_id, title, channel, source_url, primary_tag, updated_at)
+            """INSERT INTO fn_notebooks (id, user_id, share_id, video_id, title, channel, source_url, primary_tag, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, 'Exam', ?)""",
             (nb_id, user_id, share_id, lec["slug"][:11], lec["title"], lec["channel"], lec["video_url"], now_iso())
         )
@@ -314,18 +314,18 @@ def api_register():
     if not name:
         name = email.split("@")[0].replace(".", " ").title()
 
-    if query_one("SELECT id FROM users WHERE email = ?", (email,)):
+    if query_one("SELECT id FROM fn_users WHERE email = ?", (email,)):
         return jsonify({"ok": False, "error": "An account with this email already exists"}), 409
 
     user_id = "u_" + secrets.token_hex(8)
     execute_sql(
-        "INSERT INTO users (id, name, email, password_hash, plan, created_at) VALUES (?, ?, ?, ?, 'free', ?)",
+        "INSERT INTO fn_users (id, name, email, password_hash, plan, created_at) VALUES (?, ?, ?, ?, 'free', ?)",
         (user_id, name, email, generate_password_hash(password), now_iso())
     )
     seed_starter_notebooks(user_id)
 
     token = secrets.token_urlsafe(32)
-    execute_sql("INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)", (token, user_id, now_iso()))
+    execute_sql("INSERT INTO fn_sessions (token, user_id, created_at) VALUES (?, ?, ?)", (token, user_id, now_iso()))
 
     resp = make_response(jsonify({
         "ok": True,
@@ -341,12 +341,12 @@ def api_login():
     data = request.get_json(silent=True) or {}
     email = (data.get("email") or "").strip().lower()
     password = data.get("password") or ""
-    user = query_one("SELECT id, name, email, password_hash, plan FROM users WHERE email = ?", (email,))
+    user = query_one("SELECT id, name, email, password_hash, plan FROM fn_users WHERE email = ?", (email,))
     if not user or not check_password_hash(user["password_hash"], password):
         return jsonify({"ok": False, "error": "Invalid email or password"}), 401
 
     token = secrets.token_urlsafe(32)
-    execute_sql("INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)", (token, user["id"], now_iso()))
+    execute_sql("INSERT INTO fn_sessions (token, user_id, created_at) VALUES (?, ?, ?)", (token, user["id"], now_iso()))
     resp = make_response(jsonify({
         "ok": True,
         "token": token,
@@ -360,7 +360,7 @@ def api_login():
 def api_logout():
     token = request.cookies.get("fn_session", "")
     if token:
-        execute_sql("DELETE FROM sessions WHERE token = ?", (token,))
+        execute_sql("DELETE FROM fn_sessions WHERE token = ?", (token,))
     resp = make_response(jsonify({"ok": True}))
     resp.delete_cookie("fn_session")
     return resp
@@ -379,9 +379,9 @@ def api_me():
 def api_list_notebooks(user):
     rows = query_all(
         """SELECT n.id, n.share_id, n.video_id, n.title, n.channel, n.source_url, n.primary_tag, n.updated_at,
-                  (SELECT COUNT(*) FROM frames f WHERE f.notebook_id = n.id) AS frames_count,
-                  (SELECT COUNT(*) FROM frames f WHERE f.notebook_id = n.id AND f.label = 'Exam') AS exam_count
-           FROM notebooks n WHERE n.user_id = ? ORDER BY n.updated_at DESC""",
+                  (SELECT COUNT(*) FROM fn_frames f WHERE f.notebook_id = n.id) AS frames_count,
+                  (SELECT COUNT(*) FROM fn_frames f WHERE f.notebook_id = n.id AND f.label = 'Exam') AS exam_count
+           FROM fn_notebooks n WHERE n.user_id = ? ORDER BY n.updated_at DESC""",
         (user["id"],)
     )
     return jsonify({"ok": True, "notebooks": rows})
@@ -399,7 +399,7 @@ def api_create_notebook(user):
     nb_id = "nb_" + secrets.token_hex(6)
     share_id = secrets.token_urlsafe(7)
     execute_sql(
-        """INSERT INTO notebooks (id, user_id, share_id, video_id, title, channel, source_url, primary_tag, updated_at)
+        """INSERT INTO fn_notebooks (id, user_id, share_id, video_id, title, channel, source_url, primary_tag, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (nb_id, user["id"], share_id, video_id, title, channel, source_url, primary_tag, now_iso())
     )
@@ -409,8 +409,8 @@ def api_create_notebook(user):
 @app.route("/api/notebooks/<nb_id>", methods=["DELETE"])
 @require_auth
 def api_delete_notebook(user, nb_id):
-    execute_sql("DELETE FROM frames WHERE notebook_id = ? AND EXISTS (SELECT 1 FROM notebooks n WHERE n.id = ? AND n.user_id = ?)", (nb_id, nb_id, user["id"]))
-    execute_sql("DELETE FROM notebooks WHERE id = ? AND user_id = ?", (nb_id, user["id"]))
+    execute_sql("DELETE FROM fn_frames WHERE notebook_id = ? AND EXISTS (SELECT 1 FROM fn_notebooks n WHERE n.id = ? AND n.user_id = ?)", (nb_id, nb_id, user["id"]))
+    execute_sql("DELETE FROM fn_notebooks WHERE id = ? AND user_id = ?", (nb_id, user["id"]))
     return jsonify({"ok": True})
 
 
@@ -426,29 +426,29 @@ def api_sync_frame():
     image_data = data.get("image_data") or ""
     if not video_id or not image_data:
         return jsonify({"ok": False, "error": "video_id and image_data are required"}), 400
-    nb = query_one("SELECT id, share_id FROM notebooks WHERE user_id = ? AND video_id = ?", (user["id"], video_id))
+    nb = query_one("SELECT id, share_id FROM fn_notebooks WHERE user_id = ? AND video_id = ?", (user["id"], video_id))
     if not nb:
         nb_id = "nb_" + secrets.token_hex(6)
         share_id = secrets.token_urlsafe(7)
         execute_sql(
-            """INSERT INTO notebooks (id, user_id, share_id, video_id, title, channel, source_url, primary_tag, updated_at)
+            """INSERT INTO fn_notebooks (id, user_id, share_id, video_id, title, channel, source_url, primary_tag, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, 'Important', ?)""",
             (nb_id, user["id"], share_id, video_id, (data.get("video_title") or "YouTube Lecture").strip(), (data.get("channel") or "").strip(), (data.get("source_url") or f"https://www.youtube.com/watch?v={video_id}").strip(), now_iso())
         )
         nb = {"id": nb_id, "share_id": share_id}
     else:
-        execute_sql("UPDATE notebooks SET updated_at = ? WHERE id = ?", (now_iso(), nb["id"]))
+        execute_sql("UPDATE fn_notebooks SET updated_at = ? WHERE id = ?", (now_iso(), nb["id"]))
 
     frame_id = (data.get("id") or "fr_" + secrets.token_hex(8)).strip()
     ts = float(data.get("timestamp") or 0)
     note = (data.get("note") or "").strip()
     label = (data.get("label") or "").strip()
     source = (data.get("source") or "manual").strip()
-    if query_one("SELECT id FROM frames WHERE id = ?", (frame_id,)):
-        execute_sql("UPDATE frames SET timestamp_sec = ?, image_data = ?, note = ?, label = ? WHERE id = ?", (ts, image_data, note, label, frame_id))
+    if query_one("SELECT id FROM fn_frames WHERE id = ?", (frame_id,)):
+        execute_sql("UPDATE fn_frames SET timestamp_sec = ?, image_data = ?, note = ?, label = ? WHERE id = ?", (ts, image_data, note, label, frame_id))
     else:
         execute_sql(
-            "INSERT INTO frames (id, notebook_id, timestamp_sec, image_data, note, label, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO fn_frames (id, notebook_id, timestamp_sec, image_data, note, label, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (frame_id, nb["id"], ts, image_data, note, label, source, now_iso())
         )
     return jsonify({"ok": True, "notebook_id": nb["id"], "share_url": f"/share/{nb['share_id']}"})
@@ -462,7 +462,7 @@ def api_feedback():
         return jsonify({"ok": False, "error": "Message required"}), 400
     user = get_auth_user()
     execute_sql(
-        "INSERT INTO feedback (id, kind, message, user_email, created_at) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO fn_feedback (id, kind, message, user_email, created_at) VALUES (?, ?, ?, ?, ?)",
         ("fb_" + secrets.token_hex(6), (data.get("kind") or "General").strip(), msg, user["email"] if user else "", now_iso())
     )
     return jsonify({"ok": True})
@@ -485,7 +485,7 @@ def api_checkout_complete():
     data = request.get_json(silent=True) or {}
     plan = "pro_yearly" if data.get("billing") == "yearly" else "pro_monthly"
     if user:
-        execute_sql("UPDATE users SET plan = ? WHERE id = ?", (plan, user["id"]))
+        execute_sql("UPDATE fn_users SET plan = ? WHERE id = ?", (plan, user["id"]))
         return jsonify({"ok": True, "plan": plan, "user": {**user, "plan": plan}})
     return jsonify({"ok": True, "plan": plan, "message": "Demo checkout complete! Sign in to attach Pro to your account."})
 
@@ -808,10 +808,10 @@ def lecture_detail(slug):
 
 @app.route("/share/<share_id>")
 def public_share_page(share_id):
-    nb = query_one("SELECT id, title, channel, source_url FROM notebooks WHERE share_id = ?", (share_id,))
+    nb = query_one("SELECT id, title, channel, source_url FROM fn_notebooks WHERE share_id = ?", (share_id,))
     if not nb:
         return _page_shell("Notebook Not Found", "<p>This share link does not exist.</p>"), 404
-    frames = query_all("SELECT timestamp_sec, image_data, note, label FROM frames WHERE notebook_id = ? ORDER BY timestamp_sec ASC", (nb["id"],))
+    frames = query_all("SELECT timestamp_sec, image_data, note, label FROM fn_frames WHERE notebook_id = ? ORDER BY timestamp_sec ASC", (nb["id"],))
     cards = ""
     for i, f in enumerate(frames, 1):
         ts_str = f"{int(f['timestamp_sec']//60)}:{int(f['timestamp_sec']%60):02d}"
